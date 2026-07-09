@@ -1,0 +1,2 @@
+# scraper-base is installed from ./base in the Dockerfile
+boto3==1.34.0

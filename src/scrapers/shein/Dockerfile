@@ -1,0 +1,18 @@
+FROM mcr.microsoft.com/playwright/python:v1.44.0-jammy
+
+WORKDIR /app
+
+# Copy and install shared base package first (build context is src/scrapers/)
+COPY base/ ./base/
+RUN pip install -e ./base --no-cache-dir
+
+# Install portal-specific deps
+COPY shein/requirements.txt .
+RUN pip install -r requirements.txt --no-cache-dir
+
+# Install Playwright browsers
+RUN playwright install chromium --with-deps
+
+COPY shein/scraper.py .
+
+CMD ["python", "scraper.py"]

@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.backends.legacy:build"
+
+[project]
+name = "scraper-base"
+version = "0.1.0"
+description = "Shared base library for Blacksmith fashion portal scrapers"
+requires-python = ">=3.12"
+dependencies = [
+    "playwright>=1.44.0",
+    "boto3>=1.34.0",
+    "python-dateutil>=2.9.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["scraper_base*"]

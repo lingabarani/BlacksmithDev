@@ -1,0 +1,29 @@
+# CDK
+cdk.out/
+cdk.context.json
+*.d.ts
+*.js
+!jest.config.js
+
+# Node
+node_modules/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+*.egg-info/
+dist/
+.pytest_cache/
+
+# Docker
+.dockerignore
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# Local scripts output
+output/
