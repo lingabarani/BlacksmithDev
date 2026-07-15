@@ -5,6 +5,8 @@ import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as events from 'aws-cdk-lib/aws-events';
 import * as targets from 'aws-cdk-lib/aws-events-targets';
 import * as logs from 'aws-cdk-lib/aws-logs';
+import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
+import * as iam from 'aws-cdk-lib/aws-iam';
 import { Construct } from 'constructs';
 import * as path from 'path';
 import { DockerLambda } from './constructs/docker-lambda';
@@ -24,6 +26,15 @@ export class IngestionStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: IngestionStackProps) {
     super(scope, id, props);
 
+    // DynamoDB table for cross-week image deduplication
+    const dedupTable = new dynamodb.Table(this, 'DedupRegistry', {
+      tableName: `blacksmith-image-registry-${props.env_name}`,
+      partitionKey: { name: 'sha256', type: dynamodb.AttributeType.STRING },
+      billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
+      removalPolicy: cdk.RemovalPolicy.RETAIN,
+      pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
+    });
+
     const cluster = new ecs.Cluster(this, 'ScrapersCluster', {
       clusterName: `blacksmith-scrapers-${props.env_name}`,
       vpc: props.network.vpc,
@@ -40,6 +51,7 @@ export class IngestionStack extends cdk.Stack {
         portalDockerfilePath: portalId,
         portalId,
         rawBucketName: (props.storage.rawBucket as s3.Bucket).bucketName,
+        dedupTableName: dedupTable.tableName,
       });
     });
 
@@ -55,8 +67,29 @@ export class IngestionStack extends cdk.Stack {
         CLUSTER_ARN: cluster.clusterArn,
         RAW_BUCKET: (props.storage.rawBucket as s3.Bucket).bucketName,
         PORTALS: PORTALS.join(','),
+        ENV_NAME: props.env_name,
+        DEDUP_TABLE_NAME: dedupTable.tableName,
+        MAX_IMAGES_PER_PORTAL: '300',
+        SUBNET_IDS: props.network.vpc.privateSubnets.map(s => s.subnetId).join(','),
+        SECURITY_GROUP_ID: props.network.ecsSecurityGroup.securityGroupId,
       },
     });
+
+    // Grant orchestrator permission to run ECS tasks
+    orchestrator.fn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['ecs:RunTask', 'ecs:DescribeTaskDefinition', 'ecs:ListTaskDefinitions', 'ecs:TagResource'],
+      resources: ['*'],
+    }));
+    orchestrator.fn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['iam:PassRole'],
+      resources: ['*'],
+      conditions: {
+        StringLike: { 'iam:PassedToService': 'ecs-tasks.amazonaws.com' },
+      },
+    }));
+
+    // Grant scrapers access to dedup table
+    dedupTable.grantReadWriteData(orchestrator.fn);
 
     // EventBridge Scheduler — weekly Monday 06:00 UTC
     new events.Rule(this, 'WeeklySchedule', {

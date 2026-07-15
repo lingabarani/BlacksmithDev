@@ -1,0 +1,11 @@
+{
+  "containerOverrides": [
+    {
+      "name": "ScraperContainer",
+      "environment": [
+        {"name": "WEEK_ID", "value": "2026-W29"},
+        {"name": "MAX_IMAGES", "value": "5"}
+      ]
+    }
+  ]
+}

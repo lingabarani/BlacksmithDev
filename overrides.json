@@ -1,0 +1,1 @@
+{"containerOverrides":[{"name":"ScraperContainer","environment":[{"name":"PORTAL_ID","value":"revolve"},{"name":"WEEK_ID","value":"2026-W29"},{"name":"S3_BUCKET","value":"blacksmith-raw-images-dev"},{"name":"MAX_IMAGES","value":"300"}]}]}

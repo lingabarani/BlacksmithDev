@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Blacksmith Fashion Trends — BRIDGE Analytics</title>
+<style>
+:root{--bg:#0f0f1a;--card:#1a1a2e;--border:#2a2a4a;--accent:#e94560;--success:#00b894;--text:#f1f1f1;--muted:#8888aa}
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:'Segoe UI',system-ui,sans-serif;background:var(--bg);color:var(--text);min-height:100vh;display:flex;flex-direction:column}
+header{background:var(--card);border-bottom:1px solid var(--border);padding:14px 24px;display:flex;justify-content:space-between;align-items:center}
+.logo{display:flex;align-items:center;gap:10px;font-size:1.2rem;font-weight:700}
+.logo span{color:var(--accent)}
+.status{font-size:.75rem;color:var(--success);background:#00b89420;padding:4px 12px;border-radius:12px}
+main{flex:1;display:flex;max-width:1300px;width:100%;margin:0 auto}
+aside{width:280px;background:var(--card);border-right:1px solid var(--border);padding:16px;overflow-y:auto}
+aside h3{font-size:.7rem;text-transform:uppercase;letter-spacing:1px;color:var(--muted);margin:16px 0 8px}
+.q-btn{display:block;width:100%;text-align:left;background:var(--bg);border:1px solid var(--border);color:var(--text);padding:8px 10px;border-radius:8px;font-size:.78rem;cursor:pointer;margin-bottom:6px;transition:.2s}
+.q-btn:hover{border-color:var(--accent);background:#e9456010}
+#chat{flex:1;display:flex;flex-direction:column;height:calc(100vh - 52px)}
+.messages{flex:1;overflow-y:auto;padding:20px;display:flex;flex-direction:column;gap:14px}
+.msg{display:flex;gap:10px;max-width:90%;animation:fadeIn .3s}
+.msg.bot{align-self:flex-start}.msg.user{align-self:flex-end;flex-direction:row-reverse}
+.avatar{width:32px;height:32px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:1rem;background:var(--card);flex-shrink:0}
+.msg.user .avatar{background:var(--accent)}
+.bubble{background:var(--card);padding:12px 16px;border-radius:14px;font-size:.88rem;line-height:1.6;border:1px solid var(--border)}
+.msg.user .bubble{background:#16213e;border-color:var(--accent)}
+.input-area{padding:14px 20px;border-top:1px solid var(--border);background:var(--card)}
+.input-row{display:flex;gap:8px}
+.input-row input{flex:1;background:var(--bg);border:1px solid var(--border);color:var(--text);padding:11px 16px;border-radius:20px;font-size:.88rem;outline:none}
+.input-row input:focus{border-color:var(--accent)}
+.send{background:var(--accent);border:none;color:#fff;width:40px;height:40px;border-radius:50%;cursor:pointer;font-size:1.1rem}
+.trend-card{background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:14px;margin:10px 0}
+.trend-card h4{color:var(--accent);font-size:.8rem;margin-bottom:8px}
+.trend-row{display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--border)}
+.trend-row:last-child{border:none}
+.trend-lbl{font-size:.8rem;min-width:100px}
+.trend-bar-bg{flex:1;background:var(--card);height:7px;border-radius:4px;overflow:hidden}
+.trend-bar{height:100%;border-radius:4px;background:var(--accent);transition:width .5s}
+.trend-pct{font-size:.8rem;font-weight:600;min-width:45px;text-align:right}
+.loading{color:var(--muted);font-style:italic}
+.src-tag{font-size:.65rem;color:var(--muted);margin-top:6px;display:block}
+@keyframes fadeIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
+</style>
+</head>
+<body>
+<header>
+<div class="logo">⚡ Blacksmith <span>Fashion Trends</span></div>
+<div class="status" id="serverStatus">Connecting...</div>
+</header>
+<main>
+<aside>
+<h3>Sample Questions</h3>
+<button class="q-btn" onclick="ask(this.textContent)">What are the predominant colors this week?</button>
+<button class="q-btn" onclick="ask(this.textContent)">What patterns are trending?</button>
+<button class="q-btn" onclick="ask(this.textContent)">Show me the design details</button>
+<button class="q-btn" onclick="ask(this.textContent)">What garment types were detected?</button>
+<button class="q-btn" onclick="ask(this.textContent)">Compare colors across portals</button>
+<button class="q-btn" onclick="ask(this.textContent)">Show emerging trends</button>
+<button class="q-btn" onclick="ask(this.textContent)">How has Negro changed over the last 4 weeks?</button>
+<h3>Info</h3>
+<div style="font-size:.72rem;color:var(--muted);line-height:1.5">
+Data source: <strong>Live Athena</strong><br>
+Queries the real processed data in S3 via the Action Group Lambda on every question.
+</div>
+</aside>
+<section id="chat">
+<div class="messages" id="msgs">
+<div class="msg bot"><div class="avatar">🤖</div><div class="bubble">
+<p><strong>Blacksmith Fashion Trends — Live Query Mode</strong></p>
+<p>Every question you ask queries the <strong>real data in AWS Athena</strong> via the Action Group Lambda. Results come directly from images processed by Bedrock Nova Pro.</p>
+<p>Try: "What are the predominant colors this week?"</p>
+</div></div>
+</div>
+<div class="input-area"><div class="input-row">
+<input id="inp" placeholder="Ask about fashion trends (live Athena query)..." onkeydown="if(event.key==='Enter')send()">
+<button class="send" onclick="send()">→</button>
+</div></div>
+</section>
+</main>
+<script>
+const API = 'http://localhost:8080/api/query';
+
+// Check server connection
+fetch(API + '?fn=queryCurrentTrends&params=' + encodeURIComponent('[{"name":"parameter","value":"predominant_color"}]'))
+  .then(r => r.json())
+  .then(d => { document.getElementById('serverStatus').textContent = '✓ Live — Athena connected'; document.getElementById('serverStatus').style.color = 'var(--success)'; })
+  .catch(() => { document.getElementById('serverStatus').textContent = '✗ Server offline — run: python server.py'; document.getElementById('serverStatus').style.color = 'var(--accent)'; });
+
+function ask(text) { document.getElementById('inp').value = text; send(); }
+
+async function send() {
+  const inp = document.getElementById('inp');
+  const text = inp.value.trim();
+  if(!text) return;
+  inp.value = '';
+  addMsg('user', text);
+  addMsg('bot', '<span class="loading">⏳ Querying Athena via Lambda...</span>', 'loading-msg');
+
+  try {
+    const res = await fetch(API, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({question: text})
+    });
+    const data = await res.json();
+    removeEl('loading-msg');
+
+    if(data.status === 'ok') {
+      const result = data.data;
+      let html = '';
+
+      if(result.error) {
+        html = `<p>⚠️ ${result.error}</p><p style="font-size:.8rem;color:var(--muted)">This may mean no data matches the query yet. Process more images or wait for the full weekly run.</p>`;
+      } else if(result.results && result.results.length > 0) {
+        html = `<p>Found <strong>${result.record_count}</strong> results:</p>`;
+        html += renderResults(result.results);
+        html += `<span class="src-tag">Source: ${data.source} | Function: ${result.function} | Params: ${JSON.stringify(result.query_parameters||{})}</span>`;
+      } else {
+        html = `<p>Query executed successfully but returned <strong>0 results</strong>.</p>`;
+        html += `<p style="font-size:.82rem;color:var(--muted)">Function: ${result.function}<br>Parameters: ${JSON.stringify(result.query_parameters||{})}</p>`;
+        html += `<p style="font-size:.82rem;color:var(--muted)">This means the weekly_trend_aggregates table has no data yet. Run the Trend Aggregator or process more images first.</p>`;
+      }
+      addMsg('bot', html);
+    } else {
+      addMsg('bot', `<p style="color:var(--accent)">❌ Error: ${data.message}</p>`);
+    }
+  } catch(e) {
+    removeEl('loading-msg');
+    addMsg('bot', `<p style="color:var(--accent)">❌ Cannot reach server. Make sure <code>python server.py</code> is running on port 8080.</p>`);
+  }
+}
+
+function renderResults(results) {
+  // Detect what kind of results we have
+  const firstRow = results[0];
+  const keys = Object.keys(firstRow);
+
+  // If it has attribute_value + presence_pct (trend aggregates)
+  if(firstRow.attribute_value && firstRow.percentage) {
+    return renderTrendChart(results, 'attribute_value', 'percentage');
+  }
+  // If it has predominant_color (raw analysis)
+  if(firstRow.predominant_color) {
+    return renderTrendChart(results, 'predominant_color', 'percentage');
+  }
+  // If it has portal field (compare portals)
+  if(firstRow.portal) {
+    return renderTrendChart(results, 'portal', 'percentage');
+  }
+  // Generic table
+  return renderTable(results);
+}
+
+function renderTrendChart(results, labelKey, valueKey) {
+  const max = Math.max(...results.map(r => parseFloat(r[valueKey]||0)), 1);
+  let html = '<div class="trend-card"><h4>📊 Live Results from Athena</h4>';
+  results.forEach(r => {
+    const label = r[labelKey] || '—';
+    const pct = parseFloat(r[valueKey] || 0);
+    const w = (pct / max * 100).toFixed(0);
+    const extra = r.trend_label ? ` <span style="font-size:.65rem;color:var(--success)">${r.trend_label}</span>` : '';
+    const delta = r.delta ? ` <span style="font-size:.7rem;color:${parseFloat(r.delta)>0?'var(--success)':'var(--accent)'}">${parseFloat(r.delta)>0?'↑':'↓'}${Math.abs(parseFloat(r.delta)).toFixed(1)}%</span>` : '';
+    html += `<div class="trend-row">
+      <span class="trend-lbl">${label}</span>
+      <div class="trend-bar-bg"><div class="trend-bar" style="width:${w}%"></div></div>
+      <span class="trend-pct">${pct.toFixed(1)}%${delta}${extra}</span>
+    </div>`;
+  });
+  html += '</div>';
+  return html;
+}
+
+function renderTable(results) {
+  if(!results.length) return '<p>No results.</p>';
+  const keys = Object.keys(results[0]);
+  let html = '<div class="trend-card"><h4>📋 Query Results</h4><table style="width:100%;font-size:.78rem;border-collapse:collapse">';
+  html += '<tr>' + keys.map(k => `<th style="text-align:left;padding:4px;border-bottom:1px solid var(--border);color:var(--muted)">${k}</th>`).join('') + '</tr>';
+  results.forEach(r => {
+    html += '<tr>' + keys.map(k => `<td style="padding:4px;border-bottom:1px solid var(--border)">${r[k]||''}</td>`).join('') + '</tr>';
+  });
+  html += '</table></div>';
+  return html;
+}
+
+function addMsg(type, html, id) {
+  const msgs = document.getElementById('msgs');
+  const avatar = type==='bot' ? '🤖' : '👤';
+  const div = document.createElement('div');
+  div.className = `msg ${type}`;
+  if(id) div.id = id;
+  div.innerHTML = `<div class="avatar">${avatar}</div><div class="bubble">${html}</div>`;
+  msgs.appendChild(div);
+  msgs.scrollTop = msgs.scrollHeight;
+}
+
+function removeEl(id) { const el = document.getElementById(id); if(el) el.remove(); }
+</script>
+</body>
+</html>

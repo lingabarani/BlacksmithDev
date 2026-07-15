@@ -15,4 +15,5 @@ RUN playwright install chromium --with-deps
 
 COPY asos/scraper.py .
 
+# Force rebuild: v2 - domcontentloaded fix
 CMD ["python", "scraper.py"]

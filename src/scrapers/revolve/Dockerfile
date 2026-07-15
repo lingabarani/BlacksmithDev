@@ -15,4 +15,5 @@ RUN playwright install chromium --with-deps
 
 COPY revolve/scraper.py .
 
+# Force rebuild: v2 - domcontentloaded + disable-http2 fix
 CMD ["python", "scraper.py"]

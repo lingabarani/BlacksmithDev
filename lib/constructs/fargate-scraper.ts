@@ -13,6 +13,7 @@ export interface FargateScraperProps {
   readonly portalDockerfilePath: string;
   readonly portalId: string;
   readonly rawBucketName: string;
+  readonly dedupTableName?: string;
   readonly cpu?: number;
   readonly memoryLimitMiB?: number;
 }
@@ -41,12 +42,18 @@ export class FargateScraper extends Construct {
         resources: [`arn:aws:s3:::${props.rawBucketName}/*`],
       })
     );
+    taskRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: ['dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:Query'],
+        resources: ['*'],
+      })
+    );
 
     this.taskDefinition = new ecs.FargateTaskDefinition(this, 'TaskDef', {
       executionRole,
       taskRole,
-      cpu: props.cpu ?? 512,
-      memoryLimitMiB: props.memoryLimitMiB ?? 1024,
+      cpu: props.cpu ?? 1024,
+      memoryLimitMiB: props.memoryLimitMiB ?? 2048,
     });
 
     const image = ecs.ContainerImage.fromAsset(props.scrapersContextPath, {
@@ -68,6 +75,8 @@ export class FargateScraper extends Construct {
       }),
       environment: {
         PORTAL_ID: props.portalId,
+        S3_BUCKET: props.rawBucketName,
+        DEDUP_TABLE_NAME: props.dedupTableName ?? '',
       },
     });
   }

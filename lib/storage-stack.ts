@@ -13,6 +13,7 @@ export interface StorageStackOutputs {
   readonly processedBucket: s3.IBucket;
   readonly athenaResultsBucket: s3.IBucket;
   readonly glueDatabaseName: string;
+  readonly athenaWorkgroupName: string;
 }
 
 export class StorageStack extends cdk.Stack {
@@ -25,6 +26,7 @@ export class StorageStack extends cdk.Stack {
       bucketName: `blacksmith-raw-images-${props.env_name}`,
       encryption: s3.BucketEncryption.S3_MANAGED,
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+      enforceSSL: true,
       versioned: false,
       eventBridgeEnabled: true,
       lifecycleRules: [{ expiration: cdk.Duration.days(90) }],
@@ -35,6 +37,7 @@ export class StorageStack extends cdk.Stack {
       bucketName: `blacksmith-processed-${props.env_name}`,
       encryption: s3.BucketEncryption.S3_MANAGED,
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+      enforceSSL: true,
       versioned: true,
       removalPolicy: cdk.RemovalPolicy.RETAIN,
     });
@@ -43,6 +46,7 @@ export class StorageStack extends cdk.Stack {
       bucketName: `blacksmith-athena-results-${props.env_name}`,
       encryption: s3.BucketEncryption.S3_MANAGED,
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+      enforceSSL: true,
       lifecycleRules: [{ expiration: cdk.Duration.days(30) }],
       removalPolicy: cdk.RemovalPolicy.DESTROY,
     });
@@ -50,7 +54,9 @@ export class StorageStack extends cdk.Stack {
     const glueDatabaseName = `fashion_trends_${props.env_name}`;
     new glue.CfnDatabase(this, 'GlueDatabase', {
       catalogId: this.account,
-      databaseInput: { name: glueDatabaseName },
+      databaseInput: {
+        name: glueDatabaseName,
+      },
     });
 
     new athena.CfnWorkGroup(this, 'AthenaWorkgroup', {
@@ -64,6 +70,6 @@ export class StorageStack extends cdk.Stack {
       },
     });
 
-    this.outputs = { rawBucket, processedBucket, athenaResultsBucket, glueDatabaseName };
+    this.outputs = { rawBucket, processedBucket, athenaResultsBucket, glueDatabaseName, athenaWorkgroupName: `blacksmith-${props.env_name}` };
   }
 }
