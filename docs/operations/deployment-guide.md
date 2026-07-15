@@ -503,66 +503,23 @@ Pay particular attention to lines prefixed with `[-]` (resource deletions) and `
 
 ---
 
-## 6. Post-Deploy Manual Steps
+## 6. Post-Deploy Validation
 
-These steps are required after the first deploy into any environment. They cannot be automated via CDK because the Bedrock Agent resource is managed through the Bedrock console.
+Now that the Bedrock Agent and all infrastructure is deployed automatically via CDK, perform the following validation steps.
 
-### 6.1 Retrieve the Action Group Lambda ARN
+### 6.1 Retrieve the Bedrock Agent ID
 
-The ConversationalStack outputs the Lambda ARN you will need for the Bedrock Agent. Retrieve it with:
+The ConversationalStack automatically creates the Bedrock Agent and outputs its ID. Retrieve it with:
 
 ```bash
 aws cloudformation describe-stacks \
   --stack-name Blacksmith-Conversational-dev \
-  --query 'Stacks[0].Outputs[?OutputKey==`ActionGroupLambdaArn`].OutputValue' \
+  --query 'Stacks[0].Outputs[?OutputKey==`BedrockAgentId`].OutputValue' \
   --output text \
   --region us-east-1
 ```
 
-Copy the returned ARN (format: `arn:aws:lambda:us-east-1:711560820682:function:Blacksmith-...`). You will paste it in step 6.2.
-
-### 6.2 Create the Bedrock Agent and Action Group
-
-1. In the AWS Console, navigate to **Amazon Bedrock** → **Agents** in us-east-1.
-2. Click **Create agent**.
-3. Enter the following configuration:
-   - **Agent name:** `blacksmith-trends-agent-dev` (use `prod` suffix for production)
-   - **Description:** Fashion trends analytics agent for Blacksmith BRIDGE program
-   - **Agent resource role:** create a new role or use an existing role that has `bedrock:InvokeModel` permission for `amazon.nova-pro-v1:0`
-   - **Model:** Amazon Nova Pro (`amazon.nova-pro-v1:0`)
-   - **Instructions:** Paste the agent instruction prompt from `docs/engineering/prompt-engineering-guide.md`
-4. Click **Save**.
-5. In the agent detail page, click **Add action group**.
-6. Configure the action group:
-   - **Action group name:** `trend-query-action-group`
-   - **Action group type:** Define with function details
-   - **Lambda function:** paste the ARN retrieved in step 6.1
-   - **Lambda function version/alias:** `$LATEST`
-   - Define the function schema according to `docs/api/api-references.md`
-7. Click **Save and prepare**. Bedrock will validate the Lambda ARN and create an alias.
-8. Note the **Agent ID** and **Agent alias ID** displayed on the agent detail page. These are needed for the agent smoke test in step 6.5 and for the Operations Guide.
-
-**Grant Bedrock permission to invoke the Lambda:**
-
-After creating the action group, Bedrock attempts to invoke the Lambda on behalf of the agent. The Lambda must allow `bedrock.amazonaws.com` to invoke it. Add the resource-based policy:
-
-```bash
-LAMBDA_ARN=$(aws cloudformation describe-stacks \
-  --stack-name Blacksmith-Conversational-dev \
-  --query 'Stacks[0].Outputs[?OutputKey==`ActionGroupLambdaArn`].OutputValue' \
-  --output text \
-  --region us-east-1)
-
-FUNCTION_NAME=$(echo $LAMBDA_ARN | cut -d':' -f7)
-
-aws lambda add-permission \
-  --function-name "$FUNCTION_NAME" \
-  --statement-id allow-bedrock-agent \
-  --action lambda:InvokeFunction \
-  --principal bedrock.amazonaws.com \
-  --source-arn "arn:aws:bedrock:us-east-1:711560820682:agent/*" \
-  --region us-east-1
-```
+Note this Agent ID for use in the Operations Guide.
 
 ### 6.3 Verify the Athena Workgroup
 

@@ -6,6 +6,7 @@ import * as path from 'path';
 import { DockerLambda } from './constructs/docker-lambda';
 import { NetworkStackOutputs } from './network-stack';
 import { StorageStackOutputs } from './storage-stack';
+import * as bedrock from 'aws-cdk-lib/aws-bedrock';
 
 export interface ConversationalStackProps extends cdk.StackProps {
   readonly network: NetworkStackOutputs;
@@ -45,11 +46,72 @@ export class ConversationalStack extends cdk.Stack {
     props.storage.athenaResultsBucket.grantReadWrite(actionGroupLambda.fn);
     props.storage.processedBucket.grantRead(actionGroupLambda.fn);
 
-    // Bedrock Agent is provisioned via the console / custom resource (Phase 4)
-    // Placeholder output for agent Lambda ARN
+    // Bedrock Agent execution role
+    const agentRole = new iam.Role(this, 'BedrockAgentRole', {
+      assumedBy: new iam.ServicePrincipal('bedrock.amazonaws.com'),
+      inlinePolicies: {
+        BedrockAgentPolicy: new iam.PolicyDocument({
+          statements: [
+            new iam.PolicyStatement({
+              actions: ['bedrock:InvokeModel'],
+              resources: [
+                'arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-pro-v1:0'
+              ],
+            }),
+          ],
+        }),
+      },
+    });
+
+    // Bedrock Agent
+    const agent = new bedrock.CfnAgent(this, 'FashionTrendsAgent', {
+      agentName: `blacksmith-trends-agent-${props.env_name}`,
+      description: 'Fashion trends analytics agent for Blacksmith BRIDGE program',
+      foundationModel: 'amazon.nova-pro-v1:0',
+      instruction: `You are an expert fashion trends data analyst for the Blacksmith BRIDGE program. Your primary job is to answer user questions about fashion trends, colors, patterns, and garments by querying the Blacksmith Data Lake. You have access to an Action Group that can run SQL queries against the fashion trends database in Amazon Athena. When a user asks a question, you must use your action group to query the database, analyze the results returned, and provide a clear, business-friendly answer to the user.`,
+      agentResourceRoleArn: agentRole.roleArn,
+      autoPrepare: true,
+      actionGroups: [
+        {
+          actionGroupName: 'trend-query-action-group',
+          actionGroupExecutor: {
+            lambda: actionGroupLambda.fn.functionArn,
+          },
+          actionGroupState: 'ENABLED',
+          functionSchema: {
+            functions: [
+              {
+                name: 'queryCurrentTrends',
+                description: 'Returns current trends from the database.',
+                parameters: {
+                  attribute_type: {
+                    type: 'string',
+                    description: 'The trend to look for, like color or pattern.',
+                    required: true,
+                  },
+                },
+              },
+            ],
+          },
+        },
+      ],
+    });
+
+    // Grant Bedrock permission to invoke the Action Group Lambda
+    actionGroupLambda.fn.addPermission('AllowBedrockInvoke', {
+      principal: new iam.ServicePrincipal('bedrock.amazonaws.com'),
+      action: 'lambda:InvokeFunction',
+      sourceArn: agent.attrAgentArn,
+    });
+
     new cdk.CfnOutput(this, 'ActionGroupLambdaArn', {
       value: actionGroupLambda.fn.functionArn,
-      description: 'ARN to register as the Action Group Lambda in Bedrock Agent',
+      description: 'Action Group Lambda ARN',
+    });
+    
+    new cdk.CfnOutput(this, 'BedrockAgentId', {
+      value: agent.attrAgentId,
+      description: 'The Bedrock Agent ID',
     });
   }
 }
