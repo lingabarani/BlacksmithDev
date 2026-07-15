@@ -4,6 +4,7 @@ WORKDIR /app
 
 # Copy and install shared base package first (build context is src/scrapers/)
 COPY base/ ./base/
+RUN pip install --upgrade pip setuptools wheel
 RUN pip install -e ./base --no-cache-dir
 
 # Install portal-specific deps
