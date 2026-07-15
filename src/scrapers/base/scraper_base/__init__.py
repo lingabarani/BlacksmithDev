@@ -4,6 +4,9 @@ from .models import ImageMetadata
 from .browser import BrowserSession
 from .s3_writer import S3Writer
 from .retry import retry, async_retry
+from .target_tracker import TargetTracker, QuotaPlanner, NullTracker
+from .portal_runner import PortalRunner
+from .proxy_manager import ProxyManager
 from .portal_config import PortalConfig, ScrapeTarget
 from .category_taxonomy import (
     STORAGE_CATEGORIES,
@@ -85,4 +88,9 @@ __all__ = [
     "generate_vogue_targets",
     "generate_shein_targets",
     "generate_all_targets",
+    "TargetTracker",
+    "QuotaPlanner",
+    "NullTracker",
+    "PortalRunner",
+    "ProxyManager",
 ]

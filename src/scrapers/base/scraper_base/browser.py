@@ -8,9 +8,12 @@ Provides a Playwright-based browser session with:
 - Image stabilization (wait for images to finish loading)
 """
 import asyncio
+import os
 import random
 import logging
 from typing import Optional
+
+from .proxy_manager import ProxyManager
 
 from playwright.async_api import (
     async_playwright,
@@ -23,17 +26,47 @@ from playwright.async_api import (
 logger = logging.getLogger(__name__)
 
 USER_AGENTS = [
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
-    "(KHTML, like Gecko) Version/17.4 Safari/605.1.15",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
 ]
+
+STEALTH_INIT_SCRIPT = """
+(() => {
+    // 1. Mask webdriver
+    Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+
+    // 2. Mock plugins and languages
+    Object.defineProperty(navigator, 'plugins', {
+        get: () => [
+            { name: 'Chrome PDF Plugin', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
+            { name: 'Chrome PDF Viewer', filename: 'mhjfbmdgcfjbbpaeojofohoefgiehjai', description: '' },
+            { name: 'Native Client', filename: 'internal-nacl-plugin', description: '' }
+        ],
+    });
+    Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en', 'es'] });
+
+    // 3. Realistic WebGL vendor/renderer
+    const getParameter = WebGLRenderingContext.prototype.getParameter;
+    WebGLRenderingContext.prototype.getParameter = function(parameter) {
+        if (parameter === 37445) return 'Intel Inc.'; // UNMASKED_VENDOR_WEBGL
+        if (parameter === 37446) return 'Intel Iris OpenGL Engine'; // UNMASKED_RENDERER_WEBGL
+        return getParameter.apply(this, arguments);
+    };
+
+    // 4. Permissions check bypass
+    const originalQuery = window.navigator.permissions && window.navigator.permissions.query;
+    if (originalQuery) {
+        window.navigator.permissions.query = (parameters) => (
+            parameters.name === 'notifications' ?
+                Promise.resolve({ state: Notification.permission }) :
+                originalQuery(parameters)
+        );
+    }
+})();
+"""
 
 
 class BrowserSession:
@@ -48,6 +81,10 @@ class BrowserSession:
         max_scroll_rounds: int = 15,
         image_stabilization_rounds: int = 5,
         headless: bool = True,
+        proxy_manager: Optional[ProxyManager] = None,
+        storage_state_path: str = "",
+        locale: str = "en-US",
+        timezone_id: str = "America/New_York",
     ):
         self._min_delay = min_delay
         self._max_delay = max_delay
@@ -56,6 +93,10 @@ class BrowserSession:
         self._max_scroll_rounds = max_scroll_rounds
         self._stabilization_rounds = image_stabilization_rounds
         self._headless = headless
+        self._proxy_manager = proxy_manager
+        self._storage_state_path = storage_state_path
+        self._locale = locale
+        self._timezone_id = timezone_id
         self._browser: Optional[Browser] = None
         self._playwright: Optional[Playwright] = None
         self._contexts: list[BrowserContext] = []
@@ -85,6 +126,9 @@ class BrowserSession:
     async def __aexit__(self, *args) -> None:
         for ctx in self._contexts:
             try:
+                if self._storage_state_path:
+                    os.makedirs(os.path.dirname(os.path.abspath(self._storage_state_path)), exist_ok=True)
+                    await ctx.storage_state(path=self._storage_state_path)
                 await ctx.close()
             except Exception:
                 pass
@@ -94,15 +138,29 @@ class BrowserSession:
             await self._playwright.stop()
 
     async def _create_context(self) -> BrowserContext:
-        """Create a new browser context with randomized fingerprint."""
-        return await self._browser.new_context(
-            user_agent=random.choice(USER_AGENTS),
-            viewport={"width": 1280 + random.randint(0, 100), "height": 800 + random.randint(0, 50)},
-            locale="en-US",
-            timezone_id="America/New_York",
-            java_script_enabled=True,
-            ignore_https_errors=True,
-        )
+        """Create a new browser context with randomized fingerprint and anti-bot stealth."""
+        context_kwargs = {
+            "user_agent": random.choice(USER_AGENTS),
+            "viewport": {"width": 1280 + random.randint(0, 100), "height": 800 + random.randint(0, 50)},
+            "locale": self._locale,
+            "timezone_id": self._timezone_id,
+            "java_script_enabled": True,
+            "ignore_https_errors": True,
+        }
+        if self._storage_state_path and os.path.exists(self._storage_state_path):
+            try:
+                context_kwargs["storage_state"] = self._storage_state_path
+            except Exception as e:
+                logger.warning("Failed to load storage state from %s: %s", self._storage_state_path, e)
+
+        if self._proxy_manager and self._proxy_manager.has_proxies:
+            proxy_dict = self._proxy_manager.get_playwright_proxy()
+            if proxy_dict:
+                context_kwargs["proxy"] = proxy_dict
+
+        ctx = await self._browser.new_context(**context_kwargs)
+        await ctx.add_init_script(STEALTH_INIT_SCRIPT)
+        return ctx
 
     async def _get_context(self) -> BrowserContext:
         """Get next context from pool, rotating if usage exceeded."""
@@ -112,6 +170,9 @@ class BrowserSession:
         if self._context_usage[self._current_context_idx] >= self._max_usage:
             # Rotate: close old context, create new one
             try:
+                if self._storage_state_path:
+                    os.makedirs(os.path.dirname(os.path.abspath(self._storage_state_path)), exist_ok=True)
+                    await ctx.storage_state(path=self._storage_state_path)
                 await ctx.close()
             except Exception:
                 pass
@@ -182,10 +243,19 @@ class BrowserSession:
             if len(collected) >= max_images:
                 return collected
 
-            # Scroll down progressively
-            await page.evaluate("window.scrollBy(0, window.innerHeight * 0.8)")
-            # Wait for lazy-loaded content to render
-            await asyncio.sleep(random.uniform(1.0, 2.5))
+            # Scroll down progressively with human-like variability and mouse movement
+            scroll_multiplier = random.uniform(0.65, 0.90)
+            await page.evaluate(f"window.scrollBy(0, window.innerHeight * {scroll_multiplier})")
+            try:
+                # Simulate natural mouse movement across viewport
+                mouse_x = random.randint(100, 1100)
+                mouse_y = random.randint(100, 700)
+                await page.mouse.move(mouse_x, mouse_y, steps=random.randint(3, 8))
+            except Exception:
+                pass
+
+            # Wait for lazy-loaded content to render with realistic micro-pauses
+            await asyncio.sleep(random.uniform(1.0, 2.2))
 
             # Try to wait for network idle (images loading)
             try:
@@ -226,7 +296,7 @@ class BrowserSession:
         selector_str = ", ".join(selectors)
 
         try:
-            results = await page.evaluate("""(selectorStr) => {
+            results = await page.evaluate(r"""(selectorStr) => {
                 const images = [];
                 const seen = new Set();
 

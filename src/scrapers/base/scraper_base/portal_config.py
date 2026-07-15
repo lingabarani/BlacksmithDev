@@ -54,4 +54,19 @@ class PortalConfig:
     image_stabilization_rounds: int = 5
     referer: str = ""
     product_path_patterns: list[str] = field(default_factory=list)
+    category_weights: dict[str, float] = field(default_factory=dict)
     default_category: str = ""
+    # --- Quota planner feature flag (ASOS only during validation) ---
+    use_quota_planner: bool = False
+    # --- Portal-specific JS render wait (replaces PortalRunner constructor params) ---
+    wait_selector: str = ""
+    wait_timeout_ms: int = 10_000
+    wait_fallback_sec: float = 3.0
+    # --- Block detection (Zara, Shein) ---
+    enable_block_detection: bool = False
+    max_consecutive_blocks: int = 3
+    # --- Anti-bot, proxy, and session persistence configuration ---
+    proxies: list[str] = field(default_factory=list)
+    storage_state_path: str = ""
+    locale: str = "en-US"
+    timezone_id: str = "America/New_York"
