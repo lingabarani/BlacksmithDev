@@ -68,7 +68,7 @@ _RUNNER = PortalRunner(config=PORTAL_CONFIG, generate_targets=generate_asos_targ
 
 async def scrape_portal() -> dict:
     """Main entry point — signature unchanged, fully backward-compatible."""
-    bucket = os.environ["S3_BUCKET"]
+    bucket = os.environ.get("S3_BUCKET", "local-bucket")
     week_id = os.environ.get("WEEK_ID", datetime.now(tz=timezone.utc).strftime("%Y-W%W"))
     max_images = int(os.environ.get("MAX_IMAGES", str(PORTAL_CONFIG.max_images_per_portal)))
     return await _RUNNER.run_portal(bucket=bucket, week_id=week_id, max_images=max_images)

@@ -27,11 +27,6 @@ from .image_quality import (
     is_placeholder_url,
 )
 from .deduplication import DeduplicationRegistry, RegistryEntry
-from .category_taxonomy import (
-    storage_category_from_signals,
-    gender_for_storage_category,
-    product_group_for_storage_category,
-)
 from .clothing_scope_filter import out_of_scope_reason
 from .request_pacing import random_delay
 from .s3_writer import S3Writer
@@ -129,12 +124,7 @@ class ImageDownloadPipeline:
             return DownloadResult(status="failed", failure_reason="color_swatch")
 
         # 4. Determine storage category
-        storage_cat = candidate.storage_category or storage_category_from_signals(
-            gender=candidate.gender,
-            category_key=candidate.category_key,
-            url=candidate.image_url,
-            category=candidate.category_hint,
-        )
+        storage_cat = candidate.storage_category
         if not storage_cat:
             return DownloadResult(status="failed", failure_reason="category_not_mapped")
 
@@ -165,28 +155,60 @@ class ImageDownloadPipeline:
         """Single download attempt."""
         try:
             headers = self._build_headers(candidate.page_url)
+            status_code = 0
+            content_type = ""
+            image_bytes = b""
+            downloaded = False
 
-            # Download via Playwright request context or aiohttp
-            if request_context:
-                response = await request_context.get(
-                    candidate.image_url,
-                    headers=headers,
-                    timeout=45_000,
-                )
-                status_code = response.status
-                content_type = response.headers.get("content-type", "")
-                image_bytes = await response.body()
-            else:
-                import aiohttp
-                async with aiohttp.ClientSession() as session:
-                    async with session.get(
+            # Fault-tolerant Vogue resolution upgrade check
+            if "assets.vogue.com" in candidate.image_url and "w_" in candidate.image_url:
+                import re
+                upgraded_url = re.sub(r'w_\d+', 'w_1600', candidate.image_url)
+                if upgraded_url != candidate.image_url:
+                    try:
+                        if request_context:
+                            resp = await request_context.get(upgraded_url, headers=headers, timeout=25_000)
+                            if resp.status == 200:
+                                status_code = resp.status
+                                content_type = resp.headers.get("content-type", "")
+                                image_bytes = await resp.body()
+                                candidate.image_url = upgraded_url
+                                downloaded = True
+                        else:
+                            import aiohttp
+                            async with aiohttp.ClientSession() as session:
+                                async with session.get(upgraded_url, headers=headers, timeout=aiohttp.ClientTimeout(total=25)) as resp:
+                                    if resp.status == 200:
+                                        status_code = resp.status
+                                        content_type = resp.headers.get("content-type", "")
+                                        image_bytes = await resp.read()
+                                        candidate.image_url = upgraded_url
+                                        downloaded = True
+                    except Exception as e:
+                        logger.debug("Vogue high-res upgrade failed for %s, falling back to original: %s", candidate.image_url, e)
+
+            if not downloaded:
+                # Download via Playwright request context or aiohttp
+                if request_context:
+                    response = await request_context.get(
                         candidate.image_url,
                         headers=headers,
-                        timeout=aiohttp.ClientTimeout(total=45),
-                    ) as resp:
-                        status_code = resp.status
-                        content_type = resp.headers.get("content-type", "")
-                        image_bytes = await resp.read()
+                        timeout=45_000,
+                    )
+                    status_code = response.status
+                    content_type = response.headers.get("content-type", "")
+                    image_bytes = await response.body()
+                else:
+                    import aiohttp
+                    async with aiohttp.ClientSession() as session:
+                        async with session.get(
+                            candidate.image_url,
+                            headers=headers,
+                            timeout=aiohttp.ClientTimeout(total=45),
+                        ) as resp:
+                            status_code = resp.status
+                            content_type = resp.headers.get("content-type", "")
+                            image_bytes = await resp.read()
 
             # Check HTTP status
             if status_code != 200:
@@ -238,6 +260,7 @@ class ImageDownloadPipeline:
                 image_url=candidate.image_url,
                 alt_text=candidate.alt_text,
                 product_text=candidate.product_text,
+                strict_detail_filtering=self._portal.strict_detail_filtering,
             )
             if not quality.passed:
                 return DownloadResult(

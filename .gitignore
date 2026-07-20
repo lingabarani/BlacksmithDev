@@ -27,3 +27,14 @@ dist/
 
 # Local scripts output
 output/
+data/
+logs/
+reports/
+index/
+.sessions/
+.browser-data/
+
+# Environment variables
+.env
+.env.*
+!.env.example

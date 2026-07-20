@@ -30,6 +30,9 @@ class ScrapeTarget:
     source_type: str = ""
     start_page: int = 1
     end_page: int = 1
+    breadcrumb: str = ""
+    source_name: str = ""
+    product_group: str = ""
 
 
 @dataclass
@@ -58,6 +61,9 @@ class PortalConfig:
     default_category: str = ""
     # --- Quota planner feature flag (ASOS only during validation) ---
     use_quota_planner: bool = False
+    enforce_source_quotas: bool = True
+    # --- Image Validation Strictness ---
+    strict_detail_filtering: bool = True
     # --- Portal-specific JS render wait (replaces PortalRunner constructor params) ---
     wait_selector: str = ""
     wait_timeout_ms: int = 10_000
@@ -70,3 +76,5 @@ class PortalConfig:
     storage_state_path: str = ""
     locale: str = "en-US"
     timezone_id: str = "America/New_York"
+    # --- Browser context image download (Vogue WAF bypass without proxies) ---
+    use_browser_download: bool = False

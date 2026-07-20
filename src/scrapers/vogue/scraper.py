@@ -19,14 +19,12 @@ PORTAL_CONFIG = PortalConfig(
     base_url="https://www.vogue.com/",
     expected_hostnames=["vogue.com", "www.vogue.com"],
     fallback_selectors=[
-        '[data-testid*="product" i] img',
-        '[class*="product" i] img',
+        'img[class*="responsive-image" i]',
+        'img[src*="assets.vogue.com"]',
+        '[class*="SummaryItem" i] img',
         '[class*="Product" i] img',
-        "[data-commerce-product] img",
-        '[data-testid*="shopping" i] img',
-        'a[href*="/shopping/"] img',
     ],
-    max_images_per_portal=300,
+    max_images_per_portal=350,
     session_pool_size=4,
     session_max_usage_count=20,
     min_delay_ms=1200,
@@ -38,6 +36,14 @@ PORTAL_CONFIG = PortalConfig(
     storage_state_path=".sessions/vogue_state.json",
     locale="en-US",
     timezone_id="America/New_York",
+    use_browser_download=False,
+    strict_detail_filtering=False,
+    use_quota_planner=True,
+    enforce_source_quotas=False,
+    category_weights={
+        "Womens_Clothes": 0.75,
+        "Womens_Footwear": 0.25,
+    },
 )
 
 _RUNNER = PortalRunner(config=PORTAL_CONFIG, generate_targets=generate_vogue_targets)
@@ -45,7 +51,7 @@ _RUNNER = PortalRunner(config=PORTAL_CONFIG, generate_targets=generate_vogue_tar
 
 async def scrape_portal() -> dict:
     """Main entry point — signature unchanged, fully backward-compatible."""
-    bucket = os.environ["S3_BUCKET"]
+    bucket = os.environ.get("S3_BUCKET", "local-bucket")
     week_id = os.environ.get("WEEK_ID", datetime.now(tz=timezone.utc).strftime("%Y-W%W"))
     max_images = int(os.environ.get("MAX_IMAGES", str(PORTAL_CONFIG.max_images_per_portal)))
     return await _RUNNER.run_portal(bucket=bucket, week_id=week_id, max_images=max_images)

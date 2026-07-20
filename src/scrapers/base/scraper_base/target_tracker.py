@@ -1,132 +1,13 @@
-"""Target tracking and quota planning logic.
+"""Target tracking logic.
 
-Provides QuotaPlanner for distributing the maximum image quota across
-categories and source URLs, and TargetTracker for monitoring scraping progress.
+Provides TargetTracker for monitoring scraping progress and enforcing quotas
+across overall limit, category limits, and source URL limits.
 """
 import logging
 from collections import defaultdict
-from typing import Optional, Dict
-
-from .portal_config import PortalConfig, ScrapeTarget
-from .category_taxonomy import storage_category_from_signals
+from .quota_planner import QuotaPlanner
 
 logger = logging.getLogger(__name__)
-
-
-class QuotaPlanner:
-    """Calculates quotas for storage categories and source URLs."""
-
-    # Default weights by portal (Priority 2)
-    _PORTAL_DEFAULTS = {
-        "asos": {
-            "Mens_Clothes": 0.30, "Womens_Clothes": 0.30, "Kids_Clothes": 0.15,
-            "Mens_Footwear": 0.10, "Womens_Footwear": 0.10, "Kids_Footwear": 0.05
-        },
-        "hbx": {
-            "Mens_Clothes": 0.40, "Womens_Clothes": 0.40,
-            "Mens_Footwear": 0.10, "Womens_Footwear": 0.10
-        },
-        "vogue": {
-            "Womens_Clothes": 0.80, "Womens_Footwear": 0.20
-        },
-        "mango": {
-            "Mens_Clothes": 0.30, "Womens_Clothes": 0.40, "Kids_Clothes": 0.30
-        },
-        "shein": {
-            "Mens_Clothes": 0.30, "Womens_Clothes": 0.40, "Kids_Clothes": 0.30
-        },
-        "zara": {
-            "Mens_Clothes": 0.30, "Womens_Clothes": 0.30, "Kids_Clothes": 0.15,
-            "Mens_Footwear": 0.10, "Womens_Footwear": 0.10, "Kids_Footwear": 0.05
-        },
-        "hm": {
-            "Mens_Clothes": 0.30, "Womens_Clothes": 0.30, "Kids_Clothes": 0.15,
-            "Mens_Footwear": 0.10, "Womens_Footwear": 0.10, "Kids_Footwear": 0.05
-        },
-        "revolve": {
-            "Mens_Clothes": 0.40, "Womens_Clothes": 0.40,
-            "Mens_Footwear": 0.10, "Womens_Footwear": 0.10
-        }
-    }
-
-    def __init__(self, config: PortalConfig, max_images: int, targets: list[ScrapeTarget]):
-        self.config = config
-        self.max_images = max_images
-        self.targets = targets
-        self.category_quotas: dict[str, int] = {}
-        self.source_quotas: dict[str, int] = {}
-        
-        self._calculate_quotas()
-
-    def _resolve_category(self, target: ScrapeTarget) -> Optional[str]:
-        return storage_category_from_signals(
-            gender=target.gender,
-            category_key=target.category_key,
-            url=target.source_url or target.url,
-            category=target.category
-        )
-
-    def _calculate_quotas(self):
-        # 1. Identify which storage categories are actually present in the targets
-        present_categories = set()
-        sources_by_category = defaultdict(set)
-        
-        for t in self.targets:
-            cat = self._resolve_category(t)
-            if cat:
-                present_categories.add(cat)
-                sources_by_category[cat].add(t.source_url or t.url)
-
-        if not present_categories:
-            logger.warning("No resolvable storage categories found in targets.")
-            return
-
-        # 2. Determine weights (Priority 1: Custom -> Priority 2: Default -> Priority 3: Equal)
-        weights = {}
-        if hasattr(self.config, "category_weights") and self.config.category_weights:
-            weights = self.config.category_weights.copy()
-        elif self.config.key in self._PORTAL_DEFAULTS:
-            weights = self._PORTAL_DEFAULTS[self.config.key].copy()
-        
-        # Filter to only present categories
-        filtered_weights = {k: v for k, v in weights.items() if k in present_categories}
-
-        if not filtered_weights or sum(filtered_weights.values()) == 0:
-            # Priority 3: Equal distribution
-            filtered_weights = {k: 1.0 for k in present_categories}
-
-        # 3. Normalize weights
-        total_weight = sum(filtered_weights.values())
-        if total_weight != 1.0:
-            logger.info("Normalizing weights. Original total: %.2f", total_weight)
-            filtered_weights = {k: v / total_weight for k, v in filtered_weights.items()}
-
-        # 4. Distribute max_images across categories
-        allocated = 0
-        cat_items = list(filtered_weights.items())
-        
-        for i, (cat, weight) in enumerate(cat_items):
-            if i == len(cat_items) - 1:
-                # Last category gets the remainder to ensure exact match
-                quota = self.max_images - allocated
-            else:
-                quota = int(round(self.max_images * weight))
-            
-            self.category_quotas[cat] = quota
-            allocated += quota
-
-        # 5. Distribute category quotas equally across their source URLs
-        for cat, quota in self.category_quotas.items():
-            sources = list(sources_by_category[cat])
-            if not sources:
-                continue
-                
-            base_quota = quota // len(sources)
-            remainder = quota % len(sources)
-            
-            for i, src in enumerate(sources):
-                self.source_quotas[src] = base_quota + (1 if i < remainder else 0)
-
 
 class TargetTracker:
     """Tracks scraping progress and enforces quotas."""
@@ -142,24 +23,66 @@ class TargetTracker:
         
         self.category_downloaded = defaultdict(int)
         self.source_downloaded = defaultdict(int)
+        self.category_exhausted = defaultdict(bool)
+
         
-        # Threshold for giving up on a category if no new images after X attempts
+        # Threshold for giving up on a source if no new images after X attempts
         self.abandon_threshold = 50
         self.source_attempts_since_success = defaultdict(int)
 
     def should_stop_portal(self) -> bool:
+        """Stop if overall target is reached."""
         return self.total_downloaded >= self.planner.max_images
 
+    def get_dynamic_category_quota(self, category: str) -> int:
+        """Calculate the dynamic quota based on unused quota from exhausted categories."""
+        if not category:
+            return 0
+            
+        base_quota = self.planner.category_quotas.get(category, 0)
+        
+        unused_quota = 0
+        active_weight = 0.0
+        
+        # We need the original weights from config to calculate proportional share
+        weights = self.planner.config.category_weights or {}
+        
+        for cat, quota in self.planner.category_quotas.items():
+            if self.category_exhausted[cat]:
+                unused = max(0, quota - self.category_downloaded[cat])
+                unused_quota += unused
+            else:
+                active_weight += weights.get(cat, 1.0)
+                
+        # If there's no unused quota to redistribute, or this category is exhausted,
+        # or it has no weight, we stick to the base quota.
+        if unused_quota <= 0 or self.category_exhausted[category] or active_weight == 0:
+            return base_quota
+            
+        cat_weight = weights.get(category, 1.0)
+        bonus = int(unused_quota * (cat_weight / active_weight))
+        
+        return base_quota + bonus
+
+    def get_remaining_category_quota(self, category: str) -> int:
+        """Get the exact number of images a category is still allowed to download."""
+        if not category:
+            return 0
+        dynamic_quota = self.get_dynamic_category_quota(category)
+        return max(0, dynamic_quota - self.category_downloaded[category])
+
     def should_skip_storage_category(self, category: str) -> bool:
+        """Skip if category's dynamic quota is reached."""
         if not category:
             return True
-        quota = self.planner.category_quotas.get(category, 0)
-        return self.category_downloaded[category] >= quota
+        return self.category_downloaded[category] >= self.get_dynamic_category_quota(category)
 
     def should_stop_source(self, source_url: str) -> bool:
-        quota = self.planner.source_quotas.get(source_url, 0)
-        if self.source_downloaded[source_url] >= quota:
-            return True
+        """Skip if URL quota is reached or if abandoned due to failures."""
+        if self.planner.config.enforce_source_quotas:
+            quota = self.planner.source_quotas.get(source_url, 0)
+            if self.source_downloaded[source_url] >= quota:
+                return True
         if self.source_attempts_since_success[source_url] >= self.abandon_threshold:
             return True
         return False
@@ -190,25 +113,27 @@ class TargetTracker:
     def log_progress(self):
         logger.info("=== %s Progress ===", self.portal.upper())
         logger.info("Overall: %d / %d", self.total_downloaded, self.planner.max_images)
-        for cat, quota in self.planner.category_quotas.items():
+        for cat, base_quota in self.planner.category_quotas.items():
             down = self.category_downloaded[cat]
-            if quota > 0:
-                pct = (down / quota) * 100
-                status = "Completed" if down >= quota else "InProgress"
-                if down >= quota:
-                    logger.info("Category %s: %d / %d (%.1f%%) - %s. Skipping remaining URLs.", cat, down, quota, pct, status)
+            dyn_quota = self.get_dynamic_category_quota(cat)
+            
+            if base_quota > 0:
+                pct = (down / dyn_quota) * 100 if dyn_quota > 0 else 0
+                if self.category_exhausted[cat]:
+                    status = "Exhausted"
                 else:
-                    logger.info("Category %s: %d / %d (%.1f%%) - %s", cat, down, quota, pct, status)
-
+                    status = "Completed" if down >= dyn_quota else "InProgress"
+                    
+                if down >= dyn_quota or self.category_exhausted[cat]:
+                    logger.info("Category %s: %d / %d (Base: %d) (%.1f%%) - %s. Skipping remaining URLs.", cat, down, dyn_quota, base_quota, pct, status)
+                else:
+                    logger.info("Category %s: %d / %d (Base: %d) (%.1f%%) - %s", cat, down, dyn_quota, base_quota, pct, status)
 
 class NullTracker:
-    """Null-object tracker for portals without quota planning.
-
-    Exposes the same interface as TargetTracker so PortalRunner.run_portal()
-    never needs an ``if tracker:`` branch.  Behaviour is identical to the
-    original sequential ``total_downloaded >= max_images`` stopping logic.
+    """Null-object tracker for when target tracking isn't strictly enforced.
+    
+    This acts as a fallback but mirrors TargetTracker.
     """
-
     def __init__(self, max_images: int):
         self.max_images = max_images
         self.total_downloaded = 0
@@ -216,34 +141,29 @@ class NullTracker:
         self.total_rejected = 0
         self.total_failed = 0
 
-    # ------------------------------------------------------------------ #
-    # Stopping conditions
-    # ------------------------------------------------------------------ #
-
     def should_stop_portal(self) -> bool:
         return self.total_downloaded >= self.max_images
 
-    def should_skip_storage_category(self, category: str) -> bool:  # noqa: ARG002
-        return False  # no per-category quota in legacy mode
+    def should_skip_storage_category(self, category: str) -> bool:
+        return False
+        
+    def get_remaining_category_quota(self, category: str) -> int:
+        return max(0, self.max_images - self.total_downloaded)
 
-    def should_stop_source(self, source_url: str) -> bool:  # noqa: ARG002
-        return False  # no per-source quota in legacy mode
+    def should_stop_source(self, source_url: str) -> bool:
+        return False
 
-    # ------------------------------------------------------------------ #
-    # Recording
-    # ------------------------------------------------------------------ #
-
-    def record_download(self, category: str, source_url: str) -> None:  # noqa: ARG002
+    def record_download(self, category: str, source_url: str) -> None:
         self.total_downloaded += 1
 
-    def record_duplicate(self, source_url: str) -> None:  # noqa: ARG002
+    def record_duplicate(self, source_url: str) -> None:
         self.total_duplicate += 1
 
-    def record_rejected(self, source_url: str) -> None:  # noqa: ARG002
+    def record_rejected(self, source_url: str) -> None:
         self.total_rejected += 1
 
-    def record_failure(self, source_url: str) -> None:  # noqa: ARG002
+    def record_failure(self, source_url: str) -> None:
         self.total_failed += 1
 
     def log_progress(self) -> None:
-        pass  # silent — legacy portals do not emit per-category logs
+        pass

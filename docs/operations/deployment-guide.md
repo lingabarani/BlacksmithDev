@@ -127,7 +127,7 @@ The Lambda Processor calls `amazon.nova-pro-v1:0` in us-east-1. This model requi
 
 ### 1.6 AWS Secrets Manager
 
-The scraper containers and orchestrator Lambda read portal credentials (session headers, cookie values, proxy configuration) from Secrets Manager. These secrets must exist before the scrapers can run successfully.
+The scraper containers and orchestrator Lambda read portal credentials (session headers, cookie values) from Secrets Manager. These secrets must exist before the scrapers can run successfully.
 
 The following secrets must be pre-created manually:
 

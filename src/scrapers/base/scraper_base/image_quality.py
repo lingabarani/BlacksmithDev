@@ -20,14 +20,13 @@ MIN_RESOLUTION = 300  # Minimum width/height in pixels
 
 _PLACEHOLDER_RE = re.compile(
     r"\b(placehold|placeholder|blank|loading|transparent|default|"
-    r"fallback|spacer|pixel|1x1|grey|gray)\b",
+    r"fallback|spacer|pixel|1x1)\b",
     re.IGNORECASE,
 )
 
 _DETAIL_RE = re.compile(
     r"\b(texture|detail|zoom|embroidered|embroidery|pocket|hem|sleeve|"
-    r"fabric|closeup|close-up|crop|cropped|face|ear|hand|finger|logo|"
-    r"tag|sole|lace|heel)\b",
+    r"fabric|closeup|close-up|crop|cropped|face|ear|hand|finger)\b",
     re.IGNORECASE,
 )
 
@@ -71,6 +70,7 @@ def assess_image_quality(
     image_url: str = "",
     alt_text: str = "",
     product_text: str = "",
+    strict_detail_filtering: bool = True,
 ) -> ImageQualityResult:
     """Perform full quality assessment on image bytes.
 
@@ -84,7 +84,7 @@ def assess_image_quality(
     if is_placeholder_text(f"{alt_text} {product_text}"):
         return ImageQualityResult(passed=False, failure_reason="placeholder_keyword")
 
-    if is_cropped_detail(image_url, alt_text, product_text):
+    if strict_detail_filtering and is_cropped_detail(image_url, alt_text, product_text):
         return ImageQualityResult(passed=False, failure_reason="cropped_detail_image")
 
     if not image_bytes:

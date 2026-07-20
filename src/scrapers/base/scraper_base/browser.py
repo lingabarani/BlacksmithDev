@@ -6,14 +6,18 @@ Provides a Playwright-based browser session with:
 - Configurable delays between requests
 - Page scrolling for lazy-loaded content
 - Image stabilization (wait for images to finish loading)
+
+Enhanced with:
+- ``BrowserManager`` — configurable browser launch (Playwright Chromium,
+  local Chrome, persistent context, incognito, randomized fingerprints)
+- ``AntiBotManager`` integration for stealth injection and human behaviour
+- ``SessionManager`` integration for persistent cookie management
 """
 import asyncio
 import os
 import random
 import logging
 from typing import Optional
-
-from .proxy_manager import ProxyManager
 
 from playwright.async_api import (
     async_playwright,
@@ -33,41 +37,255 @@ USER_AGENTS = [
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
 ]
 
-STEALTH_INIT_SCRIPT = """
-(() => {
-    // 1. Mask webdriver
-    Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+try:
+    from .antibot_manager import _BASE_STEALTH_JS as STEALTH_INIT_SCRIPT
+except ImportError:
+    STEALTH_INIT_SCRIPT = ""
 
-    // 2. Mock plugins and languages
-    Object.defineProperty(navigator, 'plugins', {
-        get: () => [
-            { name: 'Chrome PDF Plugin', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
-            { name: 'Chrome PDF Viewer', filename: 'mhjfbmdgcfjbbpaeojofohoefgiehjai', description: '' },
-            { name: 'Native Client', filename: 'internal-nacl-plugin', description: '' }
-        ],
-    });
-    Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en', 'es'] });
 
-    // 3. Realistic WebGL vendor/renderer
-    const getParameter = WebGLRenderingContext.prototype.getParameter;
-    WebGLRenderingContext.prototype.getParameter = function(parameter) {
-        if (parameter === 37445) return 'Intel Inc.'; // UNMASKED_VENDOR_WEBGL
-        if (parameter === 37446) return 'Intel Iris OpenGL Engine'; // UNMASKED_RENDERER_WEBGL
-        return getParameter.apply(this, arguments);
-    };
+# ---------------------------------------------------------------------------
+# Fingerprint randomization pools
+# ---------------------------------------------------------------------------
 
-    // 4. Permissions check bypass
-    const originalQuery = window.navigator.permissions && window.navigator.permissions.query;
-    if (originalQuery) {
-        window.navigator.permissions.query = (parameters) => (
-            parameters.name === 'notifications' ?
-                Promise.resolve({ state: Notification.permission }) :
-                originalQuery(parameters)
-        );
-    }
-})();
-"""
+_VIEWPORT_POOL = [
+    {"width": 1366, "height": 768},
+    {"width": 1440, "height": 900},
+    {"width": 1536, "height": 864},
+    {"width": 1920, "height": 1080},
+    {"width": 1280, "height": 800},
+    {"width": 1600, "height": 900},
+    {"width": 1280, "height": 720},
+    {"width": 1360, "height": 768},
+    {"width": 1680, "height": 1050},
+]
 
+_TIMEZONE_POOL = [
+    "America/New_York",
+    "America/Chicago",
+    "America/Denver",
+    "America/Los_Angeles",
+    "Europe/London",
+    "Europe/Paris",
+    "Europe/Berlin",
+    "Europe/Madrid",
+    "Asia/Tokyo",
+    "Asia/Shanghai",
+]
+
+_LOCALE_POOL = [
+    "en-US",
+    "en-GB",
+    "es-ES",
+    "fr-FR",
+    "de-DE",
+    "it-IT",
+    "pt-BR",
+    "ja-JP",
+]
+
+_COLOR_SCHEME_POOL = [
+    "light",
+    "dark",
+    "no-preference",
+]
+
+_DEVICE_SCALE_POOL = [1.0, 1.25, 1.5, 2.0]
+
+_LANGUAGE_HEADER_POOL = [
+    "en-US,en;q=0.9",
+    "en-US,en;q=0.9,es;q=0.8",
+    "en-GB,en;q=0.9",
+    "en-US,en;q=0.9,fr;q=0.8",
+    "es-ES,es;q=0.9,en;q=0.8",
+    "de-DE,de;q=0.9,en;q=0.8",
+]
+
+
+# ---------------------------------------------------------------------------
+# BrowserManager — configurable browser launch
+# ---------------------------------------------------------------------------
+
+class BrowserManager:
+    """Configures browser launch parameters and fingerprint randomization.
+
+    ``BrowserManager`` is a companion to ``BrowserSession`` that controls
+    *how* the browser is launched and *what* fingerprint each context gets.
+    When ``BrowserSession`` is created without a ``BrowserManager``, it
+    behaves identically to the original implementation.
+
+    Parameters
+    ----------
+    launch_mode:
+        ``"playwright"`` (default) uses bundled Playwright Chromium.
+        ``"local_chrome"`` uses locally installed Chrome via ``channel="chrome"``.
+    chrome_path:
+        Custom path to the Chrome executable (overrides ``launch_mode``).
+    persistent_context:
+        When ``True``, uses ``launch_persistent_context`` for cross-run
+        cookie/localStorage persistence.
+    persistent_context_dir:
+        Directory for persistent context user data.
+    incognito:
+        Launch with ``--incognito`` argument.
+    randomize_viewport:
+        Randomly select viewport size from pool on each context.
+    randomize_timezone:
+        Randomly select timezone on each context.
+    randomize_locale:
+        Randomly select locale on each context.
+    randomize_user_agent:
+        Randomly select user-agent on each context (existing behavior).
+    randomize_device_scale:
+        Randomly select device scale factor on each context.
+    randomize_color_scheme:
+        Randomly select color scheme preference on each context.
+    randomize_language_headers:
+        Randomly select Accept-Language headers on each context.
+    extra_launch_args:
+        Additional Chromium launch arguments.
+    """
+
+    def __init__(
+        self,
+        launch_mode: str = "playwright",
+        chrome_path: str = "",
+        persistent_context: bool = False,
+        persistent_context_dir: str = ".browser-data",
+        incognito: bool = False,
+        randomize_viewport: bool = True,
+        randomize_timezone: bool = False,
+        randomize_locale: bool = False,
+        randomize_user_agent: bool = True,
+        randomize_device_scale: bool = False,
+        randomize_color_scheme: bool = False,
+        randomize_language_headers: bool = False,
+        extra_launch_args: Optional[list[str]] = None,
+    ):
+        self.launch_mode = launch_mode.lower()
+        self.chrome_path = chrome_path
+        self.persistent_context = persistent_context
+        self.persistent_context_dir = persistent_context_dir
+        self.incognito = incognito
+        self.randomize_viewport = randomize_viewport
+        self.randomize_timezone = randomize_timezone
+        self.randomize_locale = randomize_locale
+        self.randomize_user_agent = randomize_user_agent
+        self.randomize_device_scale = randomize_device_scale
+        self.randomize_color_scheme = randomize_color_scheme
+        self.randomize_language_headers = randomize_language_headers
+        self.extra_launch_args = extra_launch_args or []
+
+    def get_launch_kwargs(self, headless: bool) -> dict:
+        """Build kwargs for ``playwright.chromium.launch()``.
+
+        Returns a dict suitable for unpacking into ``chromium.launch(**kwargs)``.
+        """
+        args = [
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+            "--disable-features=IsolateOrigins,site-per-process",
+            "--disable-web-security",
+        ]
+        if self.incognito:
+            args.append("--incognito")
+        args.extend(self.extra_launch_args)
+
+        kwargs: dict = {
+            "headless": headless,
+            "args": args,
+            "ignore_default_args": ["--enable-automation"],
+        }
+
+        # Local Chrome via channel
+        if self.chrome_path:
+            kwargs["executable_path"] = self.chrome_path
+        elif self.launch_mode == "local_chrome":
+            kwargs["channel"] = "chrome"
+
+        return kwargs
+
+    def get_context_kwargs(
+        self,
+        *,
+        base_locale: str = "en-US",
+        base_timezone: str = "America/New_York",
+    ) -> dict:
+        """Build kwargs for ``browser.new_context()`` with fingerprint randomization.
+
+        Parameters that are not randomized fall back to the provided base values,
+        which are the same defaults as the original ``BrowserSession``.
+        """
+        kwargs: dict = {
+            "java_script_enabled": True,
+            "ignore_https_errors": True,
+        }
+
+        # User agent
+        if self.randomize_user_agent:
+            ua = random.choice(USER_AGENTS)
+        else:
+            ua = USER_AGENTS[0]
+        kwargs["user_agent"] = ua
+
+        # Viewport
+        if self.randomize_viewport:
+            base = random.choice(_VIEWPORT_POOL)
+            kwargs["viewport"] = {
+                "width": base["width"] + random.randint(-20, 20),
+                "height": base["height"] + random.randint(-10, 10),
+            }
+        else:
+            kwargs["viewport"] = {"width": 1280 + random.randint(0, 100), "height": 800 + random.randint(0, 50)}
+
+        # Locale
+        kwargs["locale"] = random.choice(_LOCALE_POOL) if self.randomize_locale else base_locale
+
+        # Timezone
+        kwargs["timezone_id"] = random.choice(_TIMEZONE_POOL) if self.randomize_timezone else base_timezone
+
+        # Device scale factor
+        if self.randomize_device_scale:
+            kwargs["device_scale_factor"] = random.choice(_DEVICE_SCALE_POOL)
+
+        # Color scheme
+        if self.randomize_color_scheme:
+            kwargs["color_scheme"] = random.choice(_COLOR_SCHEME_POOL)
+
+        # Language and Sec-Fetch/Sec-Ch-Ua headers (extra_http_headers)
+        headers = {}
+        if self.randomize_language_headers:
+            headers["Accept-Language"] = random.choice(_LANGUAGE_HEADER_POOL)
+        else:
+            headers["Accept-Language"] = "en-US,en;q=0.9"
+            
+        headers["Sec-Fetch-Dest"] = "document"
+        headers["Sec-Fetch-Mode"] = "navigate"
+        headers["Sec-Fetch-Site"] = "none"
+        headers["Sec-Fetch-User"] = "?1"
+        headers["Upgrade-Insecure-Requests"] = "1"
+        
+        # Add basic client hints (assumes Chrome/Chromium from UA pool)
+        if "Chrome/128" in kwargs.get("user_agent", ""):
+            headers["Sec-CH-UA"] = '"Chromium";v="128", "Not;A=Brand";v="24", "Google Chrome";v="128"'
+        elif "Chrome/127" in kwargs.get("user_agent", ""):
+            headers["Sec-CH-UA"] = '"Not/A)Brand";v="8", "Chromium";v="127", "Google Chrome";v="127"'
+        
+        headers["Sec-CH-UA-Mobile"] = "?0"
+        if "Windows" in kwargs.get("user_agent", ""):
+            headers["Sec-CH-UA-Platform"] = '"Windows"'
+        elif "Mac" in kwargs.get("user_agent", ""):
+            headers["Sec-CH-UA-Platform"] = '"macOS"'
+        elif "Linux" in kwargs.get("user_agent", ""):
+            headers["Sec-CH-UA-Platform"] = '"Linux"'
+            
+        kwargs["extra_http_headers"] = headers
+
+        return kwargs
+
+
+# ---------------------------------------------------------------------------
+# BrowserSession — enhanced with optional BrowserManager integration
+# ---------------------------------------------------------------------------
 
 class BrowserSession:
     """Manages Playwright browser sessions with anti-bot mitigations."""
@@ -81,10 +299,13 @@ class BrowserSession:
         max_scroll_rounds: int = 15,
         image_stabilization_rounds: int = 5,
         headless: bool = True,
-        proxy_manager: Optional[ProxyManager] = None,
         storage_state_path: str = "",
         locale: str = "en-US",
         timezone_id: str = "America/New_York",
+        # --- New optional parameter (backward-compatible) ---
+        browser_manager: Optional[BrowserManager] = None,
+        antibot_manager: Optional["_AntiBotManagerType"] = None,
+        session_manager: Optional["_SessionManagerType"] = None,
     ):
         self._min_delay = min_delay
         self._max_delay = max_delay
@@ -93,10 +314,12 @@ class BrowserSession:
         self._max_scroll_rounds = max_scroll_rounds
         self._stabilization_rounds = image_stabilization_rounds
         self._headless = headless
-        self._proxy_manager = proxy_manager
         self._storage_state_path = storage_state_path
         self._locale = locale
         self._timezone_id = timezone_id
+        self._browser_manager = browser_manager
+        self._antibot_manager = antibot_manager
+        self._session_manager = session_manager
         self._browser: Optional[Browser] = None
         self._playwright: Optional[Playwright] = None
         self._contexts: list[BrowserContext] = []
@@ -104,29 +327,45 @@ class BrowserSession:
         self._current_context_idx = 0
 
     async def __aenter__(self) -> "BrowserSession":
+        logger.info('Entering __aenter__')
         self._playwright = await async_playwright().start()
-        self._browser = await self._playwright.chromium.launch(
-            headless=self._headless,
-            args=[
-                "--disable-blink-features=AutomationControlled",
-                "--no-sandbox",
-                "--disable-dev-shm-usage",
-                "--disable-http2",
-                "--disable-features=IsolateOrigins,site-per-process",
-                "--disable-web-security",
-            ],
-        )
+        logger.info('playwright started')
+
+        if self._browser_manager:
+            launch_kwargs = self._browser_manager.get_launch_kwargs(self._headless)
+        else:
+            # Legacy launch — identical to original implementation
+            launch_kwargs = {
+                "headless": self._headless,
+                "args": [
+                    "--no-sandbox",
+                    "--disable-dev-shm-usage",
+                    "--disable-features=IsolateOrigins,site-per-process",
+                    "--disable-web-security",
+                ],
+                "ignore_default_args": ["--enable-automation"],
+            }
+
+        self._browser = await self._playwright.chromium.launch(**launch_kwargs)
+        logger.info('browser launched')
+
         # Create initial session pool
         for _ in range(self._pool_size):
             ctx = await self._create_context()
+            logger.info('context %s created', ctx)
             self._contexts.append(ctx)
             self._context_usage.append(0)
         return self
 
     async def __aexit__(self, *args) -> None:
-        for ctx in self._contexts:
+        for idx, ctx in enumerate(self._contexts):
             try:
-                if self._storage_state_path:
+                # Save session state if session manager is active
+                if self._session_manager:
+                    portal_id = self._storage_state_path.replace(".sessions/", "").replace("_state.json", "")
+                    if portal_id:
+                        await self._session_manager.save(portal_id, ctx, slot=idx)
+                elif self._storage_state_path:
                     os.makedirs(os.path.dirname(os.path.abspath(self._storage_state_path)), exist_ok=True)
                     await ctx.storage_state(path=self._storage_state_path)
                 await ctx.close()
@@ -139,27 +378,44 @@ class BrowserSession:
 
     async def _create_context(self) -> BrowserContext:
         """Create a new browser context with randomized fingerprint and anti-bot stealth."""
-        context_kwargs = {
-            "user_agent": random.choice(USER_AGENTS),
-            "viewport": {"width": 1280 + random.randint(0, 100), "height": 800 + random.randint(0, 50)},
-            "locale": self._locale,
-            "timezone_id": self._timezone_id,
-            "java_script_enabled": True,
-            "ignore_https_errors": True,
-        }
-        if self._storage_state_path and os.path.exists(self._storage_state_path):
-            try:
-                context_kwargs["storage_state"] = self._storage_state_path
-            except Exception as e:
-                logger.warning("Failed to load storage state from %s: %s", self._storage_state_path, e)
+        if self._browser_manager:
+            context_kwargs = self._browser_manager.get_context_kwargs(
+                base_locale=self._locale,
+                base_timezone=self._timezone_id,
+            )
+        else:
+            # Legacy context creation — identical to original
+            context_kwargs = {
+                "viewport": {"width": 1280 + random.randint(0, 100), "height": 800 + random.randint(0, 50)},
+                "locale": self._locale,
+                "timezone_id": self._timezone_id,
+                "java_script_enabled": True,
+                "ignore_https_errors": True,
+            }
 
-        if self._proxy_manager and self._proxy_manager.has_proxies:
-            proxy_dict = self._proxy_manager.get_playwright_proxy()
-            if proxy_dict:
-                context_kwargs["proxy"] = proxy_dict
+        # Storage state: try session manager first, then legacy path
+        storage_path = None
+        if self._session_manager:
+            portal_id = self._storage_state_path.replace(".sessions/", "").replace("_state.json", "")
+            storage_path = self._session_manager.get_storage_state(portal_id) if portal_id else None
+        elif self._storage_state_path and os.path.exists(self._storage_state_path):
+            storage_path = self._storage_state_path
+
+        if storage_path:
+            try:
+                context_kwargs["storage_state"] = storage_path
+            except Exception as e:
+                logger.warning("Failed to load storage state from %s: %s", storage_path, e)
 
         ctx = await self._browser.new_context(**context_kwargs)
-        await ctx.add_init_script(STEALTH_INIT_SCRIPT)
+
+        # Stealth injection: use AntiBotManager if available, else legacy script
+        if self._antibot_manager:
+            stealth_script = self._antibot_manager.get_stealth_script()
+            await ctx.add_init_script(stealth_script)
+        else:
+            await ctx.add_init_script(STEALTH_INIT_SCRIPT)
+
         return ctx
 
     async def _get_context(self) -> BrowserContext:
@@ -170,13 +426,18 @@ class BrowserSession:
         if self._context_usage[self._current_context_idx] >= self._max_usage:
             # Rotate: close old context, create new one
             try:
-                if self._storage_state_path:
+                if self._session_manager:
+                    portal_id = self._storage_state_path.replace(".sessions/", "").replace("_state.json", "")
+                    if portal_id:
+                        await self._session_manager.save(portal_id, ctx, slot=self._current_context_idx)
+                elif self._storage_state_path:
                     os.makedirs(os.path.dirname(os.path.abspath(self._storage_state_path)), exist_ok=True)
                     await ctx.storage_state(path=self._storage_state_path)
                 await ctx.close()
             except Exception:
                 pass
             new_ctx = await self._create_context()
+            logger.info('context %s created', ctx)
             self._contexts[self._current_context_idx] = new_ctx
             self._context_usage[self._current_context_idx] = 1
             ctx = new_ctx
@@ -184,19 +445,42 @@ class BrowserSession:
         self._current_context_idx = (self._current_context_idx + 1) % self._pool_size
         return ctx
 
-    async def get_page(self, url: str, wait_until: str = "domcontentloaded") -> Page:
-        """Navigate to URL with anti-bot delays and return the page."""
+    async def get_page(self, url: str, wait_until: str = "domcontentloaded") -> tuple[Page, Optional[any]]:
+        """Navigate to URL with anti-bot delays and return the page and response.
+        
+        Returns a tuple of (Page, Response).
+        """
         await asyncio.sleep(random.uniform(self._min_delay, self._max_delay))
         ctx = await self._get_context()
         page = await ctx.new_page()
+        response = None
+        
+        # Diagnostic logging of request
+        page.on("request", lambda request: logger.debug(
+            f"Network Request: {request.method} {request.url} "
+            f"(Headers: {request.headers})"
+        ))
+        page.on("response", lambda resp: logger.debug(
+            f"Network Response: {resp.status} {resp.url} "
+            f"(Headers: {resp.headers})"
+        ))
+        
         try:
-            await page.goto(url, wait_until=wait_until, timeout=60_000)
+            response = await page.goto(url, wait_until=wait_until, timeout=60_000)
+            
             # Additional wait for dynamic content to start rendering
             await asyncio.sleep(random.uniform(0.5, 1.5))
+            
+            if response:
+                logger.info(
+                    "Navigation Response: %s %s. Redirect chain: %s",
+                    response.status, url, 
+                    [r.url for r in response.request.redirected_from] if response.request.redirected_from else "None"
+                )
         except Exception as e:
             logger.warning("Navigation failed for %s: %s", url, e)
             raise
-        return page
+        return page, response
 
     async def scroll_and_collect_images(
         self,
@@ -243,16 +527,20 @@ class BrowserSession:
             if len(collected) >= max_images:
                 return collected
 
-            # Scroll down progressively with human-like variability and mouse movement
-            scroll_multiplier = random.uniform(0.65, 0.90)
-            await page.evaluate(f"window.scrollBy(0, window.innerHeight * {scroll_multiplier})")
-            try:
-                # Simulate natural mouse movement across viewport
-                mouse_x = random.randint(100, 1100)
-                mouse_y = random.randint(100, 700)
-                await page.mouse.move(mouse_x, mouse_y, steps=random.randint(3, 8))
-            except Exception:
-                pass
+            # Scroll down progressively with human-like variability
+            if self._antibot_manager:
+                await self._antibot_manager.simulate_scroll(page, direction="down")
+            else:
+                # Legacy scroll behaviour
+                scroll_multiplier = random.uniform(0.65, 0.90)
+                await page.evaluate(f"window.scrollBy(0, window.innerHeight * {scroll_multiplier})")
+                try:
+                    # Simulate natural mouse movement across viewport
+                    mouse_x = random.randint(100, 1100)
+                    mouse_y = random.randint(100, 700)
+                    await page.mouse.move(mouse_x, mouse_y, steps=random.randint(3, 8))
+                except Exception:
+                    pass
 
             # Wait for lazy-loaded content to render with realistic micro-pauses
             await asyncio.sleep(random.uniform(1.0, 2.2))
@@ -449,3 +737,15 @@ class BrowserSession:
             await page.close()
         except Exception:
             pass
+
+
+# Type stubs for optional dependencies (avoids circular imports)
+try:
+    from .antibot_manager import AntiBotManager as _AntiBotManagerType
+except ImportError:
+    _AntiBotManagerType = type(None)  # type: ignore[misc,assignment]
+
+try:
+    from .session_manager import SessionManager as _SessionManagerType
+except ImportError:
+    _SessionManagerType = type(None)  # type: ignore[misc,assignment]

@@ -28,17 +28,25 @@ PORTAL_CONFIG = PortalConfig(
         '[class*="ProductCard"] img',
         'li[class*="product"] img',
     ],
-    max_images_per_portal=300,
+    max_images_per_portal=500,
     session_pool_size=6,
     session_max_usage_count=15,
-    min_delay_ms=2000,
-    max_delay_ms=4000,
-    max_scroll_rounds=15,
-    image_stabilization_rounds=4,
+    min_delay_ms=200,
+    max_delay_ms=400,
+    max_scroll_rounds=2,
+    image_stabilization_rounds=1,
     referer="https://hbx.com/",
-    storage_state_path=".sessions/hbx_state.json",
     locale="en-US",
     timezone_id="America/New_York",
+    use_quota_planner=True,
+    category_weights={
+        "Mens_Clothes": 0.30,
+        "Womens_Clothes": 0.30,
+        "Kids_Clothes": 0.15,
+        "Mens_Footwear": 0.10,
+        "Womens_Footwear": 0.10,
+        "Kids_Footwear": 0.05,
+    },
 )
 
 _RUNNER = PortalRunner(config=PORTAL_CONFIG, generate_targets=generate_hbx_targets)
@@ -46,7 +54,7 @@ _RUNNER = PortalRunner(config=PORTAL_CONFIG, generate_targets=generate_hbx_targe
 
 async def scrape_portal() -> dict:
     """Main entry point — signature unchanged, fully backward-compatible."""
-    bucket = os.environ["S3_BUCKET"]
+    bucket = os.environ.get("S3_BUCKET", "local-bucket")
     week_id = os.environ.get("WEEK_ID", datetime.now(tz=timezone.utc).strftime("%Y-W%W"))
     max_images = int(os.environ.get("MAX_IMAGES", str(PORTAL_CONFIG.max_images_per_portal)))
     return await _RUNNER.run_portal(bucket=bucket, week_id=week_id, max_images=max_images)
