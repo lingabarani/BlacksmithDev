@@ -487,6 +487,8 @@ class BrowserSession:
         page: Page,
         selectors: list[str],
         max_images: int = 300,
+        portal_key: str = "",
+        wait_until_state: str = "networkidle",
     ) -> list[dict]:
         """Scroll page and collect image elements matching selectors.
 
@@ -499,70 +501,43 @@ class BrowserSession:
 
         Returns list of dicts with: image_url, alt_text, product_url, page_url.
         """
-        collected: list[dict] = []
-        seen_urls: set[str] = set()
-        page_url = page.url
-        prev_count_at_round: dict[int, int] = {}
-
+        from .image_extractor import slow_scroll, extract_image_candidates
+        
         # Initial wait for page to settle and images to start loading
         await asyncio.sleep(random.uniform(1.0, 2.0))
         try:
-            await page.wait_for_load_state("networkidle", timeout=10_000)
+            await page.wait_for_load_state(wait_until_state, timeout=10_000)
         except Exception:
             pass
 
-        for round_num in range(self._max_scroll_rounds):
-            prev_count_at_round[round_num] = len(collected)
+        # Simulate natural scrolling and stabilization
+        await slow_scroll(
+            page,
+            max_scrolls=self._max_scroll_rounds,
+            scroll_delay_ms=2000,
+            stable_image_checks=self._stabilization_rounds,
+            image_check_interval_ms=1000
+        )
 
-            # Extract images using JavaScript for more reliable access to all attributes
-            # This is critical for lazy-loaded images (ASOS, Revolve, etc.)
-            new_images = await self._extract_images_js(page, selectors, seen_urls, page_url)
+        candidates = await extract_image_candidates(
+            page,
+            portal_key=portal_key,
+            fallback_selectors=selectors,
+        )
 
-            for img_data in new_images:
-                if len(collected) >= max_images:
-                    return collected
-                seen_urls.add(img_data["image_url"])
-                collected.append(img_data)
-
+        collected = []
+        for c in candidates:
             if len(collected) >= max_images:
-                return collected
-
-            # Scroll down progressively with human-like variability
-            if self._antibot_manager:
-                await self._antibot_manager.simulate_scroll(page, direction="down")
-            else:
-                # Legacy scroll behaviour
-                scroll_multiplier = random.uniform(0.65, 0.90)
-                await page.evaluate(f"window.scrollBy(0, window.innerHeight * {scroll_multiplier})")
-                try:
-                    # Simulate natural mouse movement across viewport
-                    mouse_x = random.randint(100, 1100)
-                    mouse_y = random.randint(100, 700)
-                    await page.mouse.move(mouse_x, mouse_y, steps=random.randint(3, 8))
-                except Exception:
-                    pass
-
-            # Wait for lazy-loaded content to render with realistic micro-pauses
-            await asyncio.sleep(random.uniform(1.0, 2.2))
-
-            # Try to wait for network idle (images loading)
-            try:
-                await page.wait_for_load_state("networkidle", timeout=5_000)
-            except Exception:
-                pass
-
-            # Stabilization check: if no new images for N consecutive rounds, stop
-            if round_num >= self._stabilization_rounds:
-                rounds_to_check = min(self._stabilization_rounds, round_num)
-                stable = True
-                for i in range(rounds_to_check):
-                    check_round = round_num - i
-                    if check_round in prev_count_at_round:
-                        if prev_count_at_round[check_round] < len(collected):
-                            stable = False
-                            break
-                if stable and len(collected) > 0:
-                    break
+                break
+            collected.append({
+                "image_url": c.get("imageUrl"),
+                "alt_text": c.get("altText") or c.get("productText") or "",
+                "product_url": c.get("productUrl") or "",
+                "page_url": c.get("pageUrl") or page.url,
+                # Optionally keep extra fields if down-stream uses them
+                "candidate_score": c.get("candidateScore"),
+                "image_type_hint": c.get("imageTypeHint"),
+            })
 
         return collected
 

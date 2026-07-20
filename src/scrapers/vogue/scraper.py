@@ -44,6 +44,7 @@ PORTAL_CONFIG = PortalConfig(
         "Womens_Clothes": 0.75,
         "Womens_Footwear": 0.25,
     },
+    wait_until_state="domcontentloaded",
 )
 
 _RUNNER = PortalRunner(config=PORTAL_CONFIG, generate_targets=generate_vogue_targets)

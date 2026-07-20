@@ -394,7 +394,7 @@ def generate_vogue_targets() -> list[ScrapeTarget]:
             portal="vogue",
             category="women_clothes",
             url=url,
-            source_url="https://www.vogue.com/shopping/womens/clothing",
+            source_url=url,
             page_number=page,
             category_key="women_clothing_all",
             catalog_category="clothing",

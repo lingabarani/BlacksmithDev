@@ -327,6 +327,8 @@ class PortalRunner:
                             page,
                             self.config.fallback_selectors,
                             max_images=remaining,
+                            portal_key=self.config.key,
+                            wait_until_state=self.config.wait_until_state,
                         )
                         products_found = len(images)
                         req_context = page.context.request if self.config.use_browser_download else None

@@ -59,6 +59,8 @@ class PortalConfig:
     product_path_patterns: list[str] = field(default_factory=list)
     category_weights: dict[str, float] = field(default_factory=dict)
     default_category: str = ""
+    # --- Page Loading ---
+    wait_until_state: str = "networkidle"
     # --- Quota planner feature flag (ASOS only during validation) ---
     use_quota_planner: bool = False
     enforce_source_quotas: bool = True
